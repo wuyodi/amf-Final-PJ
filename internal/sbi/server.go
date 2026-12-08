@@ -71,6 +71,26 @@ func newRouter(s *Server) *gin.Engine {
 	router := logger_util.NewGinWithLogrus(logger.GinLog)
 
 	router.Use(metrics.InboundMetrics())
+	router.Use(func(c *gin.Context) {
+		if amf_context.HasHAReleaseRecovery() {
+			c.AbortWithStatus(503)
+			return
+		}
+		defer amf_context.HATransaction()()
+		if !amf_context.HAReady() {
+			c.AbortWithStatus(503)
+			return
+		}
+		if c.Request.Method != "GET" {
+			ue, all := haSBIScope(c)
+			if all {
+				amf_context.HAInvalidateAll()
+			} else if ue != nil {
+				amf_context.HAInvalidateUE(ue.GetRanUe(models.AccessType_3_GPP_ACCESS))
+			}
+		}
+		c.Next()
+	})
 	callbackGroup := router.Group(factory.AmfCallbackResUriPrefix)
 	// 3GPP TS 29.500 Rel-17 §6.7.3 does not use OAuth access tokens for Notify.
 	applyRoutes(callbackGroup, s.getNotificationRoutes())
@@ -137,6 +157,24 @@ func newRouter(s *Server) *gin.Engine {
 	}
 
 	return router
+}
+
+// Only audited single-UE routes avoid invalidating unrelated UEs. Status
+// subscriptions are already included in the enclosing durable transaction.
+func haSBIScope(c *gin.Context) (*amf_context.AmfUe, bool) {
+	self := amf_context.GetSelf()
+	switch c.FullPath() {
+	case "/namf-comm/v1/ue-contexts/:ueContextId/n1-n2-messages":
+		ue, found := self.AmfUeFindByUeContextID(c.Param("ueContextId"))
+		return ue, !found
+	case "/namf-callback/v1/smContextStatus/:supi/:pduSessionId":
+		ue, found := self.AmfUeFindBySupi(c.Param("supi"))
+		return ue, !found
+	case "/namf-comm/v1/subscriptions", "/namf-comm/v1/subscriptions/:subscriptionId":
+		return nil, false
+	default:
+		return nil, true
+	}
 }
 
 func (s *Server) Run(traceCtx context.Context, wg *sync.WaitGroup) error {

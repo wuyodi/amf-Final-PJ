@@ -115,3 +115,42 @@ func TestNoMobileReachableTimerForDeregisteredUe(t *testing.T) {
 		t.Fatal("the mobile reachable timer started for a de-registered UE")
 	}
 }
+
+func TestRestoredReachabilityKeepsAbsoluteDeadline(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		name := "implicit_remaining"
+		if expired {
+			name = "both_expired"
+		}
+		t.Run(name, func(t *testing.T) {
+			ue, _, deregistered := newConnectedTestUe(t, Registered)
+			deadline := time.Now().Add(-time.Second)
+			implicitDuration := 2 * time.Second
+			if expired {
+				implicitDuration = 100 * time.Millisecond
+			}
+			ue.RanUeMu.Lock()
+			ue.startMobileReachableUntil(deadline, implicitDuration)
+			if ue.MobileReachableTimer != nil || ue.ImplicitDeregistrationTimer == nil {
+				t.Fatal("expired mobile reachable phase was restarted")
+			}
+			if !ue.implicitDeregistrationDeadline.Equal(deadline.Add(implicitDuration)) {
+				t.Fatal("restoration extended the original implicit deregistration deadline")
+			}
+			ue.RanUeMu.Unlock()
+			if expired {
+				select {
+				case <-deregistered:
+				case <-time.After(time.Second):
+					t.Fatal("expired deadline did not deregister UE")
+				}
+			}
+			ue.RanUeMu.Lock()
+			ue.stopMobileReachableTimers()
+			if !ue.mobileReachableDeadline.IsZero() || !ue.implicitDeregistrationDeadline.IsZero() {
+				t.Fatal("stopped timers retained deadlines")
+			}
+			ue.RanUeMu.Unlock()
+		})
+	}
+}

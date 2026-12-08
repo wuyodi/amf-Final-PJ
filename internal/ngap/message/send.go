@@ -58,6 +58,7 @@ func SendToRan(ran *context.AmfRan, packet []byte) (bool, string) {
 }
 
 func SendToRanUe(ue *context.RanUe, packet []byte) (bool, string) {
+	context.HAInvalidateUE(ue)
 	var ran *context.AmfRan
 
 	if ue == nil {

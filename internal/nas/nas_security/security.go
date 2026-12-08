@@ -70,6 +70,7 @@ func encode(
 	// never share a COUNT (TS 24.501 4.4.3.1).
 	var payload []byte
 	var err error
+	context.HAInvalidateUE(ue.GetRanUe(accessType))
 	ue.WithNASCounts(func(ulCount, dlCount *message.Count) {
 		if resetCounts {
 			ulCount.Set(0, 0)
@@ -163,6 +164,7 @@ func decode(
 	case !ue.SecurityContextAvailable:
 		msg, parseErr = message.Parse(payload, nil)
 	case acceptCount:
+		context.HAInvalidateUE(ue.GetRanUe(accessType))
 		// Estimating the COUNT from the stored one, checking the MAC and storing the accepted
 		// COUNT is one step, so a COUNT is not accepted by two concurrent decodes.
 		ue.WithNASCounts(func(_, _ *message.Count) {

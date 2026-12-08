@@ -88,7 +88,7 @@ func TestServiceRequestReactivationRefusedBySmf(t *testing.T) {
 			sm, ok := ue.SmContextFindByPDUSessionID(5)
 			require.True(t, ok)
 			ranUe := ue.GetRanUe(models.AccessType_3_GPP_ACCESS)
-			require.True(t, sm.DeactivateUpCnx(ranUe.Ran, &context.RanUe{Ran: ranUe.Ran}, func() {}),
+			require.True(t, sm.DeactivateUpCnx(ranUe.Ran, &context.RanUe{Ran: ranUe.Ran}, func() bool { return true }),
 				"the refused activation counts as accepted")
 		})
 	}

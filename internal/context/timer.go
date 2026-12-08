@@ -45,6 +45,14 @@ func newTimer(d time.Duration, maxRetryTimes int) *Timer {
 }
 
 func (t *Timer) start(expiredFunc func(expireTimes int32), cancelFunc func()) {
+	t.startWithInvalidation(expiredFunc, cancelFunc, HAInvalidateAll)
+}
+
+func (t *Timer) startWithInvalidation(expiredFunc func(int32), cancelFunc func(), invalidate func()) {
+	originalExpired, originalCancel := expiredFunc, cancelFunc
+	expiredFunc = func(n int32) { defer HATransaction()(); invalidate(); originalExpired(n) }
+	cancelFunc = func() { defer HATransaction()(); invalidate(); originalCancel() }
+
 	go func(ticker *time.Ticker) {
 		defer func() {
 			if p := recover(); p != nil {

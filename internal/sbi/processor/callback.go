@@ -91,6 +91,7 @@ func (p *Processor) SmContextStatusNotifyProcedure(supi string, pduSessionID int
 				smContextStatusNotification.StatusInfo.Cause)
 		}
 		ue.DeleteSmContext(pduSessionID, smContext.AccessType())
+		context.HAUEReleased(ue, smContext)
 	} else {
 		problemDetails := &models.ProblemDetails{
 			Status: http.StatusBadRequest,
@@ -160,7 +161,7 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 
 	if ue != nil {
 		// use go routine to write response first to ensure the order of the procedure
-		go func() {
+		context.HAAsync(func() {
 			defer func() {
 				if p := recover(); p != nil {
 					// Print stack for panic to log. Fatalf() will let program exit.
@@ -199,7 +200,7 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 				}
 				ngap_message.SendPaging(ue, pkg)
 			}
-		}()
+		})
 	}
 	return nil
 }
@@ -242,7 +243,7 @@ func (p *Processor) AmPolicyControlUpdateNotifyTerminateProcedure(polAssoID stri
 	logger.CallbackLog.Infof("Cause of AM Policy termination[%+v]", terminationNotification.Cause)
 
 	// use go routine to write response first to ensure the order of the procedure
-	go func() {
+	context.HAAsync(func() {
 		defer func() {
 			if p := recover(); p != nil {
 				// Print stack for panic to log. Fatalf() will let program exit.
@@ -256,7 +257,7 @@ func (p *Processor) AmPolicyControlUpdateNotifyTerminateProcedure(polAssoID stri
 		} else if err != nil {
 			logger.ProducerLog.Errorf("AM Policy Control Delete Error[%v]", err.Error())
 		}
-	}()
+	})
 	return nil
 }
 
@@ -336,7 +337,7 @@ func (p *Processor) N1MessageNotifyProcedure(n1MessageNotify models.N1MessageNot
 		return problemDetails
 	}
 
-	go func() {
+	context.HAAsync(func() {
 		defer func() {
 			if p := recover(); p != nil {
 				logger.CallbackLog.Errorf("panic: %v\n%s", p, string(debug.Stack()))
@@ -384,6 +385,6 @@ func (p *Processor) N1MessageNotifyProcedure(n1MessageNotify models.N1MessageNot
 			n1MessageNotify.BinaryDataN1Message.Content,
 			true,
 		)
-	}()
+	})
 	return nil
 }

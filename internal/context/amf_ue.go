@@ -196,8 +196,10 @@ type AmfUe struct {
 	/* T3555 (for configuration update command) */
 	T3555 *Timer
 	/* Mobile reachable timer and implicit de-registration timer over 3GPP access (TS 24.501 5.3.7) */
-	MobileReachableTimer        *Timer
-	ImplicitDeregistrationTimer *Timer
+	MobileReachableTimer           *Timer
+	ImplicitDeregistrationTimer    *Timer
+	mobileReachableDeadline        time.Time // protected by RanUeMu
+	implicitDeregistrationDeadline time.Time // protected by RanUeMu
 	/* Ue Context Release Cause */
 	ReleaseCause map[models.AccessType]*CauseAll
 	/* T3502 (Assigned by AMF, and used by UE to initialize registration procedure) */
@@ -1300,30 +1302,50 @@ func (ue *AmfUe) startMobileReachableTimer() {
 		return
 	}
 	value := time.Duration(ue.T3512Value)*time.Second + mobileReachableTimerMargin
+	ue.startMobileReachableUntil(time.Now().Add(value), value)
+}
+
+// The absolute deadlines prevent ownership transfer from extending UE reachability.
+// The caller must hold ue.RanUeMu.
+func (ue *AmfUe) startMobileReachableUntil(deadline time.Time, implicitDuration time.Duration) {
+	value := time.Until(deadline)
+	if value <= 0 {
+		ue.startImplicitDeregistrationUntil(deadline.Add(implicitDuration))
+		return
+	}
+	ue.mobileReachableDeadline = deadline
 	ue.GmmLog.Infof("Start mobile reachable timer (%v)", value)
 	var timer *Timer
-	timer = NewTimer(value, 0, func(int32) {}, func() {
+	timer = newTimer(value, 0)
+	timer.startWithInvalidation(func(int32) {}, func() {
 		ue.RanUeMu.Lock()
 		defer ue.RanUeMu.Unlock()
 		if ue.MobileReachableTimer != timer {
 			return
 		}
 		ue.MobileReachableTimer = nil
-		ue.GmmLog.Infof("Mobile reachable timer expires, start implicit de-registration timer (%v)", value)
-		ue.startImplicitDeregistrationTimer(value)
-	})
+		ue.mobileReachableDeadline = time.Time{}
+		ue.GmmLog.Infof("Mobile reachable timer expires, start implicit de-registration timer (%v)", implicitDuration)
+		ue.startImplicitDeregistrationUntil(deadline.Add(implicitDuration))
+	}, func() {})
 	ue.MobileReachableTimer = timer
 }
 
-// startImplicitDeregistrationTimer starts the implicit de-registration timer.  The caller must
-// hold ue.RanUeMu.
-func (ue *AmfUe) startImplicitDeregistrationTimer(value time.Duration) {
+// The caller must hold ue.RanUeMu.
+func (ue *AmfUe) startImplicitDeregistrationUntil(deadline time.Time) {
+	value := time.Until(deadline)
+	if value <= 0 {
+		value = time.Nanosecond
+	}
+	ue.implicitDeregistrationDeadline = deadline
 	var timer *Timer
-	timer = NewTimer(value, 0, func(int32) {}, func() {
+	timer = newTimer(value, 0)
+	timer.startWithInvalidation(func(int32) {}, func() {
 		ue.RanUeMu.Lock()
 		expired := ue.ImplicitDeregistrationTimer == timer
 		if expired {
 			ue.ImplicitDeregistrationTimer = nil
+			ue.implicitDeregistrationDeadline = time.Time{}
 		}
 		ue.RanUeMu.Unlock()
 		if !expired || implicitDeregistration == nil {
@@ -1331,13 +1353,15 @@ func (ue *AmfUe) startImplicitDeregistrationTimer(value time.Duration) {
 		}
 		ue.GmmLog.Infof("Implicit de-registration timer expires")
 		implicitDeregistration(ue)
-	})
+	}, func() {})
 	ue.ImplicitDeregistrationTimer = timer
 }
 
 // stopMobileReachableTimers stops the mobile reachable timer and the implicit de-registration
 // timer.  The caller must hold ue.RanUeMu.
 func (ue *AmfUe) stopMobileReachableTimers() {
+	ue.mobileReachableDeadline = time.Time{}
+	ue.implicitDeregistrationDeadline = time.Time{}
 	if ue.MobileReachableTimer != nil {
 		ue.GmmLog.Infof("Stop mobile reachable timer")
 		ue.MobileReachableTimer.Stop()

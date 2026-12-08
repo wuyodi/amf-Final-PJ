@@ -511,11 +511,26 @@ func (s *nsmfService) SendUpdateSmContextRequest(smContext *amf_context.SmContex
 	response *models.UpdateSmContextResponse200, errorResponse *models.UpdateSmContextResponse400,
 	problemDetail *models.ProblemDetails, err1 error,
 ) {
+	return s.SendUpdateSmContextRequestOperation(smContext, updateData, n1Msg, n2Info, "")
+}
+
+func (s *nsmfService) SendUpdateSmContextRequestOperation(smContext *amf_context.SmContext,
+	updateData *models.Smf_PDUSess_SmContextUpdateData, n1Msg, n2Info []byte, operationID string) (
+	response *models.UpdateSmContextResponse200, errorResponse *models.UpdateSmContextResponse400,
+	problemDetail *models.ProblemDetails, err1 error,
+) {
 	client := s.getPDUSessionClient(smContext.SmfUri())
 	if client == nil {
 		return nil, nil, nil, openapi.ReportError("smf not found")
 	}
 
+	if operationID != "" {
+		cfg := Nsmf_PDUSession.NewConfiguration()
+		cfg.SetBasePath(smContext.SmfUri())
+		cfg.SetMetrics(sbi_metrics.SbiMetricHook)
+		cfg.AddDefaultHeader("X-Free5gc-HA-Release-ID", operationID)
+		client = Nsmf_PDUSession.NewAPIClient(cfg)
+	}
 	smCtxRef := smContext.SmContextRef()
 	updateSmContextRequest := Nsmf_PDUSession.UpdateSmContextRequest{
 		SmContextRef: &smCtxRef,

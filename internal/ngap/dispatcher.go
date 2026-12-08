@@ -14,6 +14,13 @@ import (
 )
 
 func Dispatch(conn net.Conn, msg []byte) {
+	if context.HasHAReleaseRecovery() {
+		decoded, _ := ngapMessage.Parse(msg)
+		if _, setup := decoded.(*ngapMessage.NGSetupRequest); !setup {
+			return
+		}
+	}
+	defer context.HATransaction()()
 	amfSelf := context.GetSelf()
 
 	if len(msg) == 0 {
@@ -56,6 +63,11 @@ func Dispatch(conn net.Conn, msg []byte) {
 		}
 	}
 
+	if amfID, _ := messageUEIDs(decoded); amfID != nil {
+		if ru := ran.FindRanUeByAmfUeNgapID(amfID.Value); ru != nil {
+			context.HAInvalidateUE(ru)
+		}
+	}
 	dispatchMain(ran, decoded, msg)
 }
 
@@ -113,6 +125,7 @@ func messageUEIDs(decoded ngapMessage.Message) (*ngapIE.AMFUENGAPID, *ngapIE.RAN
 }
 
 func HandleSCTPNotification(conn net.Conn, notification sctp.Notification) {
+	defer context.HATransaction()()
 	amfSelf := context.GetSelf()
 
 	logger.NgapLog.Infof("Handle SCTP Notification[addr: %+v]", conn.RemoteAddr())
@@ -146,6 +159,7 @@ func HandleSCTPNotification(conn net.Conn, notification sctp.Notification) {
 }
 
 func HandleSCTPConnError(conn net.Conn) {
+	defer context.HATransaction()()
 	amfSelf := context.GetSelf()
 
 	logger.NgapLog.Infof("Handle SCTP Connection Error[addr: %+v] - remove RAN", conn.RemoteAddr())
