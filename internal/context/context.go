@@ -210,6 +210,7 @@ func (context *AMFContext) TmsiAllocate() int32 {
 		logger.CtxLog.Errorf("Allocate TMSI error: %+v", err)
 		return -1
 	}
+	recordHAAllocation(true, tmsi)
 	return int32(tmsi)
 }
 
@@ -218,7 +219,11 @@ func (context *AMFContext) FreeTmsi(tmsi int64) {
 }
 
 func (context *AMFContext) AllocateAmfUeNgapID() (int64, error) {
-	return amfUeNGAPIDGenerator.Allocate()
+	id, err := amfUeNGAPIDGenerator.Allocate()
+	if err == nil {
+		recordHAAllocation(false, id)
+	}
+	return id, err
 }
 
 func (context *AMFContext) AllocateGutiToUe(ue *AmfUe) {
@@ -318,6 +323,7 @@ func (context *AMFContext) NewAMFStatusSubscription(subscriptionData models.Amf_
 		return ""
 	}
 
+	recordHAStatusID(id)
 	subscriptionID = strconv.Itoa(int(id))
 	context.AMFStatusSubscriptions.Store(subscriptionID, subscriptionData)
 	return

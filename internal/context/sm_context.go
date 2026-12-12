@@ -11,12 +11,16 @@ type SmContext struct {
 	// upCnxMu orders the requests that activate the user plane of the session with the deactivations
 	// that a local release of an N2 connection sends. upCnxRanUe at upCnxRan is the N2 connection of
 	// the last activation that the SMF accepted, or of the last deactivation sent (upCnxReleased).
-	upCnxMu       sync.Mutex
-	upCnxRan      *AmfRan
-	upCnxRanUe    *RanUe
-	upCnxReleased bool
+	upCnxMu                   sync.Mutex
+	upCnxRan                  *AmfRan
+	upCnxRanUe                *RanUe
+	upCnxReleased             bool
+	upCnxDeactivationAccepted bool
 
-	mu sync.RWMutex // protect the following fields
+	mu                  sync.RWMutex // protect the following fields
+	haReleaseStarted    bool
+	haReleaseN1Accepted bool
+	haReleaseN2Accepted bool
 
 	// pdu session information
 	pduSessionID int32
@@ -52,19 +56,21 @@ func (c *SmContext) ActivateUpCnx(ran *AmfRan, ranUe *RanUe, send func() bool) {
 	}
 	if send() {
 		c.upCnxRan, c.upCnxRanUe, c.upCnxReleased = ran, ranUe, false
+		c.upCnxDeactivationAccepted = false
 	}
 }
 
 // DeactivateUpCnx runs send, a request to the SMF that deactivates the user plane of the session once
 // the N2 connection ranUe at ran is released, unless the last activation that the SMF accepted, or the
-// last deactivation sent, was for another connection. It reports whether send ran.
-func (c *SmContext) DeactivateUpCnx(ran *AmfRan, ranUe *RanUe, send func()) bool {
+// last deactivation sent, was for another connection. send reports a successful SMF response,
+// including 204 No Content. The return value reports whether send ran, not whether it succeeded.
+func (c *SmContext) DeactivateUpCnx(ran *AmfRan, ranUe *RanUe, send func() bool) bool {
 	c.upCnxMu.Lock()
 	defer c.upCnxMu.Unlock()
 	if c.upCnxRanUe != nil && (c.upCnxRan != ran || c.upCnxRanUe != ranUe) {
 		return false
 	}
-	send()
+	c.upCnxDeactivationAccepted = send()
 	c.upCnxRan, c.upCnxRanUe, c.upCnxReleased = ran, ranUe, true
 	return true
 }
@@ -72,6 +78,13 @@ func (c *SmContext) DeactivateUpCnx(ran *AmfRan, ranUe *RanUe, send func()) bool
 func NewSmContext(pduSessionID int32) *SmContext {
 	c := &SmContext{pduSessionID: pduSessionID}
 	return c
+}
+
+// HAIdleDeactivated excludes uncertain or rejected SMF requests from idle checkpoints.
+func (c *SmContext) HAIdleDeactivated() bool {
+	c.upCnxMu.Lock()
+	defer c.upCnxMu.Unlock()
+	return c.upCnxReleased && c.upCnxDeactivationAccepted
 }
 
 func (c *SmContext) PduSessionID() int32 {

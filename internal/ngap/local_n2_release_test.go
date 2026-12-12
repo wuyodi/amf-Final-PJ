@@ -558,7 +558,7 @@ func TestActivationWaitsForADeactivationBeingSent(t *testing.T) {
 	// The release of session 5 alone, so that its deactivation is the first request.
 	anRelease := &localAnRelease{
 		ran: ran, ranUe: ranUe, smContexts: []*amf_context.SmContext{smContext},
-		cause: ngapCause(ngap_message.CauseChoiceMisc, ngapType.CauseMiscPresentUnspecified), log: ranUe.Log,
+		cause: ngapCause(ngap_message.CauseChoiceMisc, ngapType.CauseMiscPresentUnspecified),
 	}
 
 	deactivated := make(chan struct{})
@@ -707,4 +707,18 @@ func TestLocalN2ReleaseOfAReleasedUeContextDeactivatesNothing(t *testing.T) {
 	Dispatch(conn, nil)
 
 	require.Empty(t, smf.received())
+}
+
+func TestHAIdleDeactivationRequiresSuccessfulSMFResponse(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNoContent, http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			smf, url := newLocalReleaseSmf(t, nil)
+			smf.status = func(models.Smf_PDUSess_SmContextUpdateData) int { return status }
+			_, ran, ru, ue := newLocalReleaseTestUe(t, url)
+			sm, ok := ue.SmContextFindByPDUSessionID(5)
+			require.True(t, ok)
+			deactivateSessionUpConnection(sm, ran, ru, &ue.Location, amf_context.CauseAll{})
+			require.Equal(t, status == http.StatusOK || status == http.StatusNoContent, sm.HAIdleDeactivated())
+		})
+	}
 }

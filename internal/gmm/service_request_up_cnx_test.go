@@ -65,7 +65,7 @@ func TestServiceRequestActivatesUserPlaneAtItsConnection(t *testing.T) {
 				require.True(t, reactivationResult[5], "the failed activation is not reported")
 			}
 
-			require.Equal(t, !accepted, smContext.DeactivateUpCnx(ranUe.Ran, released, func() {}),
+			require.Equal(t, !accepted, smContext.DeactivateUpCnx(ranUe.Ran, released, func() bool { return true }),
 				"the deactivation for the released connection is sent: %v", !accepted)
 		})
 	}

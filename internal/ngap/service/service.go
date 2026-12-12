@@ -7,6 +7,7 @@ import (
 	"net"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/free5gc/amf/internal/logger"
@@ -33,6 +34,7 @@ var readTimeout syscall.Timeval = syscall.Timeval{Sec: 2, Usec: 0}
 var (
 	sctpListener *sctp.SCTPListener
 	connections  sync.Map
+	stopping     atomic.Bool
 )
 
 func NewSctpConfig(cfg *factory.Sctp) *sctp.SocketConfig {
@@ -54,6 +56,7 @@ func NewSctpConfig(cfg *factory.Sctp) *sctp.SocketConfig {
 }
 
 func Run(addresses []string, port int, handler NGAPHandler, sctpConfig *sctp.SocketConfig) {
+	stopping.Store(false)
 	ips := []net.IPAddr{}
 
 	for _, addr := range addresses {
@@ -180,6 +183,7 @@ func listenAndServe(addr *sctp.SCTPAddr, handler NGAPHandler, sctpConfig *sctp.S
 }
 
 func Stop() {
+	stopping.Store(true)
 	logger.NgapLog.Infof("Close SCTP server...")
 	if sctpListener != nil {
 		if err := sctpListener.Close(); err != nil {
@@ -217,6 +221,10 @@ func handleConnection(conn *sctp.SCTPConn, bufsize uint32, handler NGAPHandler) 
 		buf := make([]byte, bufsize)
 
 		n, info, notification, err := conn.SCTPRead(buf)
+		// Local shutdown is not a remote RAN failure and must not revoke HA readiness.
+		if stopping.Load() {
+			return
+		}
 		if err != nil {
 			switch classifySCTPReadError(err) {
 			case sctpReadEOF:

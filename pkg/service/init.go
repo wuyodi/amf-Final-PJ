@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"runtime/debug"
@@ -11,6 +12,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	amf_context "github.com/free5gc/amf/internal/context"
+	"github.com/free5gc/amf/internal/gmm"
 	"github.com/free5gc/amf/internal/logger"
 	business_metrics "github.com/free5gc/amf/internal/metrics/business"
 	"github.com/free5gc/amf/internal/ngap"
@@ -195,6 +197,13 @@ func (a *AmfApp) SetReportCaller(reportCaller bool) {
 func (a *AmfApp) Start() {
 	self := a.Context()
 	amf_context.InitAmfContext(self)
+	if err := amf_context.OpenHA(a.ctx, os.Getenv("AMF_HA_DIR"), os.Getenv("AMF_HA_RELAY_IP")); err != nil {
+		if errors.Is(err, context.Canceled) {
+			logger.InitLog.Info("HA standby stopped while waiting for ownership")
+			return
+		}
+		logger.InitLog.Fatalf("HA startup refused: %v", err)
+	}
 	if err := a.Consumer().SendRegisterNFInstance(a.ctx, true); err != nil {
 		logger.InitLog.Errorf("Send Register NF Instance failed: %+v", err)
 		return
@@ -225,6 +234,16 @@ func (a *AmfApp) Start() {
 	if a.cfg.AreMetricsEnabled() && a.metricsServer != nil {
 		go func() {
 			a.metricsServer.Run(&a.wg)
+		}()
+	}
+
+	if amf_context.HasHAReleaseRecovery() {
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			if op := amf_context.WaitHAReleaseRecovery(a.ctx); op != nil {
+				gmm.ResumeHARelease(op)
+			}
 		}()
 	}
 
@@ -291,6 +310,14 @@ func (a *AmfApp) WaitRoutineStopped() {
 func (a *AmfApp) terminateProcedure() {
 	logger.MainLog.Infof("Terminating AMF...")
 	a.CallServerStop()
+	if amf_context.HAEnabled() {
+		// The logical AMF remains available through its standby and relay.
+		ngap_service.Stop()
+		ngap.ShutdownScheduler()
+		a.Consumer().WaitHeartbeatStopped()
+		logger.MainLog.Info("HA owner stopped without withdrawing logical AMF or UE contexts")
+		return
+	}
 
 	// TODO: forward registered UE contexts to target AMF in the same AMF set if there is one
 

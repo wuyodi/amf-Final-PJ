@@ -349,8 +349,24 @@ func forward5GSMMessageToSMF(
 		smContextUpdateData.AnType = accessType
 	}
 
-	response, errResponse, problemDetail, err := consumer.GetConsumer().SendUpdateSmContextRequest(smContext,
-		&smContextUpdateData, smMessage, nil)
+	operationID, closeInterval, journalErr := context.PrepareHARelease(ue, accessType, pduSessionID, smMessage)
+	if journalErr != nil {
+		logger.GmmLog.Fatalf("HA release journal failed: %v", journalErr)
+	}
+	response, errResponse, problemDetail, err := consumer.GetConsumer().SendUpdateSmContextRequestOperation(
+		smContext, &smContextUpdateData, smMessage, nil, operationID)
+	if operationID != "" && (err != nil || problemDetail != nil || errResponse != nil || response == nil) {
+		// Preserve the pending operation, not a new request with a different ID.
+		logger.GmmLog.Fatal("HA release result unavailable; stopping to preserve operation identity")
+	}
+	closeInterval()
+	if err == nil && problemDetail == nil && errResponse == nil {
+		if parsed, parseErr := nas_message.ParseGSM(smMessage); parseErr == nil {
+			if complete, ok := parsed.(*nas_message.PDUSessRelComplete); ok && int32(complete.PDUSessId) == pduSessionID {
+				smContext.HAAcknowledgeRelease(ue, true)
+			}
+		}
+	}
 
 	if err != nil {
 		// TODO: error handling
@@ -394,6 +410,7 @@ func forward5GSMMessageToSMF(
 				ngap_message.AppendPDUSessionResourceModifyListModReq(&list, pduSessionID, n1Msg, n2SmInfo)
 				ngap_message.SendPDUSessionResourceModifyRequest(ue.GetRanUe(accessType), list)
 			case models.Smf_PDUSess_N2SmInfoType_PDU_RES_REL_CMD:
+				smContext.HAStartRelease()
 				list := ngapType.PDUSessionResourceToReleaseListRelCmd{}
 				ngap_message.AppendPDUSessionResourceToReleaseListRelCmd(&list, pduSessionID, n2SmInfo)
 				ngap_message.SendPDUSessionResourceReleaseCommand(ue.GetRanUe(accessType), n1Msg, list)
@@ -2032,6 +2049,7 @@ func HandleConfigurationUpdateComplete(ue *context.AmfUe,
 	ue.StopT3555()
 	// TS 24.501 5.3.3, 5.4.4.4: the old 5G-GUTI is invalid once the configuration update is acknowledged
 	context.GetSelf().ReleaseOldGuti(ue)
+	context.HAUEEstablished(ue.GetRanUe(models.AccessType_3_GPP_ACCESS))
 	// TODO: Send acknowledgment by Nudm_SMD_Info_Service to UDM in handler
 	//		import "github.com/free5gc/openapi/Nudm_SubscriberDataManagement" client.Info
 
@@ -2732,10 +2750,14 @@ func HandleRegistrationComplete(ue *context.AmfUe, accessType models.AccessType,
 		ngap_message.SendUEContextReleaseCommand(ue.GetRanUe(accessType), context.UeContextN2NormalRelease,
 			ngap_message.CauseChoiceNas, ngapType.CauseNasPresentNormalRelease)
 	}
-	return GmmFSM.SendEvent(ue.State[accessType], ContextSetupSuccessEvent, fsm.ArgsType{
+	err := GmmFSM.SendEvent(ue.State[accessType], ContextSetupSuccessEvent, fsm.ArgsType{
 		ArgAmfUe:      ue,
 		ArgAccessType: accessType,
 	}, logger.GmmLog)
+	if err == nil {
+		context.HAUEEstablished(ue.GetRanUe(accessType))
+	}
+	return err
 }
 
 // TS 33.501 6.7.2

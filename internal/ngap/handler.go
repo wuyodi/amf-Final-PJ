@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sirupsen/logrus"
-
 	"github.com/free5gc/amf/internal/context"
 	gmm_common "github.com/free5gc/amf/internal/gmm/common"
 	gmm_message "github.com/free5gc/amf/internal/gmm/message"
@@ -140,6 +138,11 @@ func handleNGSetupRequestMain(ran *context.AmfRan,
 		)
 	}
 	if cause.Choice == nil {
+		if err := context.RebindHARan(ran); err != nil {
+			ran.Log.Error(err)
+			ngap_message.SendNGSetupFailure(ran, ngapType.Cause{Choice: &ngapType.CauseMisc{Value: ngapType.CauseMiscPresentUnspecified}}, nil)
+			return
+		}
 		ngap_message.SendNGSetupResponse(ran, &criticalityDiagnostics)
 	} else {
 		ngap_message.SendNGSetupFailure(ran, cause, &criticalityDiagnostics)
@@ -237,14 +240,14 @@ func handleNGResetMain(ran *context.AmfRan,
 	// The SMFs are told after the NG RESET ACKNOWLEDGE, each UE on a goroutine of its own: NG RESET is
 	// handled with the other non-UE-associated messages, which the SMFs' answers must not hold up.
 	for _, anRelease := range anReleases {
-		go func() {
+		context.HAAsync(func() {
 			defer func() {
 				if p := recover(); p != nil {
-					anRelease.log.Errorf("panic: %v\n%s", p, string(debug.Stack()))
+					anRelease.ranUe.Log.Errorf("panic: %v\n%s", p, string(debug.Stack()))
 				}
 			}()
 			anRelease.deactivateUpConnections()
-		}()
+		})
 	}
 }
 
@@ -379,13 +382,7 @@ func handleUEContextReleaseCompleteMain(ran *context.AmfRan,
 					// TODO: Check if doing error handling here
 					continue
 				}
-				response, _, _, err := consumer.GetConsumer().SendUpdateSmContextDeactivateUpCnxState(
-					&amfUe.Location, smContext, cause)
-				if err != nil {
-					ran.Log.Errorf("Send Update SmContextDeactivate UpCnxState Error[%s]", err.Error())
-				} else if response == nil {
-					ran.Log.Errorln("Send Update SmContextDeactivate UpCnxState Error")
-				}
+				deactivateSessionUpConnection(smContext, ran, ranUe, &amfUe.Location, cause)
 			}
 		}
 	}
@@ -491,6 +488,9 @@ func handlePDUSessionResourceReleaseResponseMain(ran *context.AmfRan,
 
 			_, responseErr, problemDetail, err := consumer.GetConsumer().SendUpdateSmContextN2Info(amfUe, smContext,
 				models.Smf_PDUSess_N2SmInfoType_PDU_RES_REL_RSP, transfer)
+			if err == nil && responseErr == nil && problemDetail == nil {
+				smContext.HAAcknowledgeRelease(amfUe, false)
+			}
 			// TODO: error handling
 			if err != nil {
 				ranUe.Log.Errorf("SendUpdateSmContextN2Info[PDUSessionResourceReleaseResponse] Error: %+v", err)
@@ -795,6 +795,7 @@ func handlePDUSessionResourceSetupResponseMain(ran *context.AmfRan,
 		return
 	}
 
+	allAccepted := pDUSessionResourceSetupResponseList != nil && len(pDUSessionResourceSetupResponseList.List) > 0 && pDUSessionResourceFailedToSetupList == nil
 	if pDUSessionResourceSetupResponseList != nil {
 		ranUe.Log.Trace("Send PDUSessionResourceSetupResponseTransfer to SMF")
 
@@ -803,17 +804,21 @@ func handlePDUSessionResourceSetupResponseMain(ran *context.AmfRan,
 			transfer := octetStringValue(item.PDUSessionResourceSetupResponseTransfer)
 			smContext, ok := amfUe.SmContextFindByPDUSessionID(pduSessionID)
 			if !ok {
+				allAccepted = false
 				ranUe.Log.Errorf("SmContext[PDU Session ID:%d] not found", pduSessionID)
 				continue
 			}
+			accepted := false
 			var err error
 			smContext.ActivateUpCnx(ran, ranUe, func() bool {
 				var errResponse *models.UpdateSmContextResponse400
 				var problemDetail *models.ProblemDetails
 				_, errResponse, problemDetail, err = consumer.GetConsumer().SendUpdateSmContextN2Info(amfUe, smContext,
 					models.Smf_PDUSess_N2SmInfoType_PDU_RES_SETUP_RSP, transfer)
-				return err == nil && errResponse == nil && problemDetail == nil
+				accepted = err == nil && errResponse == nil && problemDetail == nil
+				return accepted
 			})
+			allAccepted = allAccepted && accepted
 			if err != nil {
 				ranUe.Log.Errorf("SendUpdateSmContextN2Info[PDUSessionResourceSetupResponseTransfer] Error: %+v", err)
 			}
@@ -853,6 +858,9 @@ func handlePDUSessionResourceSetupResponseMain(ran *context.AmfRan,
 
 	if criticalityDiagnostics != nil {
 		printCriticalityDiagnostics(ran, criticalityDiagnostics)
+	}
+	if allAccepted {
+		context.HAUEEstablished(ranUe)
 	}
 }
 
@@ -1161,6 +1169,7 @@ func handleInitialContextSetupResponseMain(ran *context.AmfRan,
 	}
 	ranUe.InitialContextSetup = true
 
+	allAccepted := pDUSessionResourceSetupResponseList != nil && len(pDUSessionResourceSetupResponseList.List) > 0 && pDUSessionResourceFailedToSetupList == nil
 	if pDUSessionResourceSetupResponseList != nil {
 		ranUe.Log.Infof("Send PDUSessionResourceSetupResponseTransfer to SMF")
 
@@ -1169,18 +1178,22 @@ func handleInitialContextSetupResponseMain(ran *context.AmfRan,
 			transfer := octetStringValue(item.PDUSessionResourceSetupResponseTransfer)
 			smContext, ok := amfUe.SmContextFindByPDUSessionID(pduSessionID)
 			if !ok {
+				allAccepted = false
 				ranUe.Log.Warnf("SmContext[PDU Session ID:%d] not found", pduSessionID)
 				// TODO: Check if doing error handling here
 				continue
 			}
+			accepted := false
 			var err error
 			smContext.ActivateUpCnx(ran, ranUe, func() bool {
 				var errResponse *models.UpdateSmContextResponse400
 				var problemDetail *models.ProblemDetails
 				_, errResponse, problemDetail, err = consumer.GetConsumer().SendUpdateSmContextN2Info(amfUe, smContext,
 					models.Smf_PDUSess_N2SmInfoType_PDU_RES_SETUP_RSP, transfer)
-				return err == nil && errResponse == nil && problemDetail == nil
+				accepted = err == nil && errResponse == nil && problemDetail == nil
+				return accepted
 			})
+			allAccepted = allAccepted && accepted
 			if err != nil {
 				ranUe.Log.Errorf("SendUpdateSmContextN2Info[PDUSessionResourceSetupResponseTransfer] Error: %+v", err)
 			}
@@ -1225,6 +1238,9 @@ func handleInitialContextSetupResponseMain(ran *context.AmfRan,
 
 	if criticalityDiagnostics != nil {
 		printCriticalityDiagnostics(ran, criticalityDiagnostics)
+	}
+	if allAccepted {
+		context.HAUEEstablished(ranUe)
 	}
 }
 
@@ -1339,13 +1355,7 @@ func handleUEContextReleaseRequestMain(ran *context.AmfRan,
 						// TODO: Check if doing error handling here
 						continue
 					}
-					rsp, _, _, err := consumer.GetConsumer().SendUpdateSmContextDeactivateUpCnxState(
-						&amfUe.Location, smContext, causeAll)
-					if err != nil {
-						ranUe.Log.Errorf("Send Update SmContextDeactivate UpCnxState Error[%s]", err.Error())
-					} else if rsp == nil {
-						ranUe.Log.Errorln("Send Update SmContextDeactivate UpCnxState Error")
-					}
+					deactivateSessionUpConnection(smContext, ran, ranUe, &amfUe.Location, causeAll)
 				}
 			}
 		} else {
@@ -2925,7 +2935,6 @@ type localAnRelease struct {
 	// location is the UE's location when the AMF released the connection.
 	location models.UserLocation
 	cause    context.CauseAll
-	log      *logrus.Entry
 }
 
 // newLocalAnRelease returns the AN release of the UE whose N2 connection ranUe is, or nil when the UE
@@ -2940,7 +2949,7 @@ func newLocalAnRelease(ran *context.AmfRan, ranUe *context.RanUe, cause context.
 		// completeUeContextRelease removes the UE context.
 		return nil
 	}
-	anRelease := &localAnRelease{ran: ran, ranUe: ranUe, cause: cause, log: ranUe.Log}
+	anRelease := &localAnRelease{ran: ran, ranUe: ranUe, cause: cause}
 	amfUe.SmContextList.Range(func(_, value interface{}) bool {
 		if smContext := value.(*context.SmContext); smContext.AccessType() == ran.AnType {
 			anRelease.smContexts = append(anRelease.smContexts, smContext)
@@ -2958,18 +2967,22 @@ func newLocalAnRelease(ran *context.AmfRan, ranUe *context.RanUe, cause context.
 // SMF has since accepted an activation at another connection of the UE.
 func (r *localAnRelease) deactivateUpConnections() {
 	for _, smContext := range r.smContexts {
-		sent := smContext.DeactivateUpCnx(r.ran, r.ranUe, func() {
-			response, _, _, err := consumer.GetConsumer().SendUpdateSmContextDeactivateUpCnxState(
-				&r.location, smContext, r.cause)
-			if err != nil {
-				r.log.Errorf("Send Update SmContextDeactivate UpCnxState Error[%s]", err.Error())
-			} else if response == nil {
-				r.log.Errorln("Send Update SmContextDeactivate UpCnxState Error")
-			}
-		})
-		if !sent {
-			r.log.Infof("PDU session %d activated at another connection: not deactivated", smContext.PduSessionID())
+		deactivateSessionUpConnection(smContext, r.ran, r.ranUe, &r.location, r.cause)
+	}
+}
+
+func deactivateSessionUpConnection(sm *context.SmContext, ran *context.AmfRan, ru *context.RanUe,
+	location *models.UserLocation, cause context.CauseAll) {
+	sent := sm.DeactivateUpCnx(ran, ru, func() bool {
+		_, rejected, problem, err := consumer.GetConsumer().SendUpdateSmContextDeactivateUpCnxState(location, sm, cause)
+		accepted := err == nil && rejected == nil && problem == nil
+		if !accepted {
+			ru.Log.Warn("SMF user-plane deactivation not confirmed")
 		}
+		return accepted
+	})
+	if !sent {
+		ru.Log.Infof("PDU session %d activated at another connection: not deactivated", sm.PduSessionID())
 	}
 }
 
